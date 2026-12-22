@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glade Maze</title>
+    <link rel="stylesheet" href="css/game.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud">
+      <div id="top">
+        <p class="mark">Glade Maze</p>
+        <p id="objective">Find the gold key in the inner maze.</p>
+        <div id="run-controls">
+          <button id="journal-toggle" type="button">Journal</button>
+          <button id="new-run" type="button">New run</button>
+          <form id="seed-form">
+            <input id="seed-input" type="text" inputmode="numeric" maxlength="10" placeholder="Maze number" autocomplete="off" />
+            <button id="seed-go" type="submit">Play maze</button>
+          </form>
+        </div>
+      </div>
+        <p id="prompt"></p>
+        <div id="craft" hidden>
+          <p id="craft-title">Workshop</p>
+          <button type="button" id="craft-key">Exit key</button>
+          <button type="button" id="craft-trap">Stun trap</button>
+          <button type="button" id="craft-lure">Cracked hour</button>
+        </div>
+        <div id="journal" hidden>
+          <p class="mark">Journal</p>
+          <p id="journal-empty">Relics you find keep their lines here.</p>
+          <ol id="journal-lines"></ol>
+        </div>
+        <div id="victory" hidden>
+          <p class="mark">The arch opens</p>
+          <h2>You leave the maze.</h2>
+          <p id="victory-time"></p>
+          <p id="victory-best"></p>
+          <p id="victory-seed"></p>
+          <p id="victory-lines"></p>
+        </div>
+        <div id="bottom">
+        <div id="pack">
+          <span class="chip sap">Sap <b id="sap">0</b></span>
+          <span class="chip stone">Stone <b id="stone">0</b></span>
+          <span class="chip relic">Relics <b id="relics">0</b></span>
+          <span class="chip trap">Traps <b id="traps">0</b></span>
+          <span class="chip hour">Hours <b id="hours">0</b></span>
+          <span class="chip key" id="key">No gold key</span>
+          <span class="chip exitkey" id="exit-key">No exit key</span>
+        </div>
+        <div id="reserves">
+          <span class="label">Breath</span>
+          <div class="meter" id="breath"><div id="breath-fill"></div></div>
+          <span class="label">Stamina</span>
+          <div class="meter" id="stamina"><div id="stamina-fill"></div></div>
+        </div>
+        <div id="clock">
+          <span class="label">Rings turn</span>
+          <strong id="timer">5:00</strong>
+          <span id="door">Outer doors barred</span>
+          <span class="label">This maze</span>
+          <strong id="maze-id">—</strong>
+          <span class="label">This run</span>
+          <strong id="run-time">0:00</strong>
+        </div>
+        <div id="ability-wrap">
+          <span class="label">Space</span>
+          <strong id="ability">Path ready</strong>
+        </div>
+      </div>
+      <p id="controls">WASD move · Left Shift sprint · mouse aims · Space path · E build or use a gold key · F set trap · G throw a cracked hour · hold Ctrl to hide · ] turn the rings</p>
+    </div>
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>
