@@ -169,6 +169,24 @@ export function doorAt(worldSector, offsets, innerRing = 1) {
   return s1 % 2 === 0 && s2 % 2 === 0;
 }
 
+export function wedgeWorldSector(wedge, offsets) {
+  return mod((wedge.localSector || 0) + (offsets[wedge.localRing] || 0), SECTORS);
+}
+
+export function wedgeHolds(wedges, offsets, innerRing, worldSector, step) {
+  if (!Array.isArray(wedges)) return false;
+  return wedges.some((wedge) => (
+    wedge
+    && wedge.innerRing === innerRing
+    && (wedge.untilStep == null || step == null || step <= wedge.untilStep)
+    && wedgeWorldSector(wedge, offsets) === worldSector
+  ));
+}
+
+export function passageOpen(worldSector, offsets, innerRing, wedges, step) {
+  return doorAt(worldSector, offsets, innerRing) || wedgeHolds(wedges, offsets, innerRing, worldSector, step);
+}
+
 export function someDoorAligned(offsets, innerRing = 1) {
   for (let ws = 0; ws < SECTORS; ws++) {
     if (doorAt(ws, offsets, innerRing)) return true;
@@ -499,7 +517,7 @@ export function applyCollected(world, ids) {
   }
 }
 
-export function collectWalls(world, offsets, open) {
+export function collectWalls(world, offsets, open, wedges, step) {
   const flags = asOpen(open);
   const walls = [];
   for (let ring = 1; ring <= RING_COUNT; ring++) {
@@ -532,13 +550,14 @@ export function collectWalls(world, offsets, open) {
     for (let worldSector = 0; worldSector < SECTORS; worldSector++) {
       const [a0, a1] = sectorAngles(worldSector);
       const isDoor = doorAt(worldSector, offsets, innerRing);
-      if (isDoor && flags[innerRing + 1]) continue;
+      const held = wedgeHolds(wedges, offsets, innerRing, worldSector, step);
+      if ((isDoor || held) && flags[innerRing + 1]) continue;
       walls.push({
         type: "arc",
         r: boundaryRadius(innerRing),
         a0,
         a1,
-        kind: isDoor ? "door" : "wall",
+        kind: isDoor || held ? "door" : "wall",
       });
     }
   }
@@ -552,7 +571,7 @@ function addEdge(adj, a, b) {
   if (!adj.get(b).includes(a)) adj.get(b).push(a);
 }
 
-export function buildGraph(world, offsets, open) {
+export function buildGraph(world, offsets, open, wedges, step) {
   const flags = asOpen(open);
   const adj = new Map();
   adj.set("glade", []);
@@ -577,7 +596,7 @@ export function buildGraph(world, offsets, open) {
   for (let innerRing = 1; innerRing < RING_COUNT; innerRing++) {
     if (!flags[innerRing + 1]) continue;
     for (let worldSector = 0; worldSector < SECTORS; worldSector++) {
-      if (!doorAt(worldSector, offsets, innerRing)) continue;
+      if (!passageOpen(worldSector, offsets, innerRing, wedges, step)) continue;
       const innerSector = mod(worldSector - offsets[innerRing], SECTORS);
       const outerSector = mod(worldSector - offsets[innerRing + 1], SECTORS);
       addEdge(adj, cellId(innerRing, LAPS - 1, innerSector), cellId(innerRing + 1, 0, outerSector));
@@ -607,8 +626,8 @@ export function bfsPath(adj, start, goal) {
   return path;
 }
 
-export function reachableIds(world, offsets, unlocked) {
-  const adj = buildGraph(world, offsets, unlocked);
+export function reachableIds(world, offsets, unlocked, wedges, step) {
+  const adj = buildGraph(world, offsets, unlocked, wedges, step);
   const seen = new Set(["glade"]);
   const queue = ["glade"];
   while (queue.length) {
@@ -633,67 +652,143 @@ export function countReachable(world, offsets, unlocked, ring) {
   return count;
 }
 
-function angleInArcExpanded(angle, a0, a1, margin) {
-  return angleInArc(angle, a0 - margin, a1 + margin);
+function closestOnRadial(x, y, wall) {
+  const c = Math.cos(wall.angle);
+  const s = Math.sin(wall.angle);
+  const proj = x * c + y * s;
+  const r = Math.max(wall.r0, Math.min(wall.r1, proj));
+  return {
+    x: c * r,
+    y: s * r,
+    endpoint: proj < wall.r0 - 1e-6 || proj > wall.r1 + 1e-6,
+  };
 }
 
-function clampRadial(oldR, desiredR, angle, radius, walls) {
-  let r = desiredR;
-  for (let pass = 0; pass < 2; pass++) {
-    for (const wall of walls) {
-      if (wall.type !== "arc") continue;
-      const margin = radius / Math.max(wall.r, 1);
-      if (!angleInArcExpanded(angle, wall.a0, wall.a1, margin)) continue;
-      if (oldR <= wall.r) {
-        const limit = wall.r - radius;
-        if (r > limit) r = limit;
-      } else {
-        const limit = wall.r + radius;
-        if (r < limit) r = limit;
-      }
-    }
+function closestOnArc(x, y, wall) {
+  const r = Math.hypot(x, y);
+  const angle = Math.atan2(y, x);
+  if (r > 1e-4 && angleInArc(angle, wall.a0, wall.a1)) {
+    return { x: Math.cos(angle) * wall.r, y: Math.sin(angle) * wall.r, endpoint: false };
   }
-  return r;
+  const p0 = polarToXY(wall.r, wall.a0);
+  const p1 = polarToXY(wall.r, wall.a1);
+  const d0 = (x - p0.x) ** 2 + (y - p0.y) ** 2;
+  const d1 = (x - p1.x) ** 2 + (y - p1.y) ** 2;
+  return d0 <= d1 ? { x: p0.x, y: p0.y, endpoint: true } : { x: p1.x, y: p1.y, endpoint: true };
 }
 
-function clampAngular(oldA, desiredA, r, radius, walls) {
-  let angle = desiredA;
-  const margin = Math.atan2(radius, Math.max(r, 1));
-  for (let guard = 0; guard < 4; guard++) {
-    let worst = null;
-    for (const wall of walls) {
-      if (wall.type !== "radial") continue;
-      if (r + radius < wall.r0 || r - radius > wall.r1) continue;
-      const gap = angDiff(wall.angle, angle);
-      if (Math.abs(gap) < margin - 1e-4) {
-        if (!worst || Math.abs(gap) < Math.abs(worst.gap)) worst = { wall, gap };
-      }
-    }
-    if (!worst) break;
-    const side = Math.sign(worst.gap) || Math.sign(angDiff(worst.wall.angle, oldA)) || 1;
-    angle = worst.wall.angle + side * margin;
+function closestOnWall(x, y, wall) {
+  return wall.type === "arc" ? closestOnArc(x, y, wall) : closestOnRadial(x, y, wall);
+}
+
+function radialSide(x, y, wall) {
+  const side = Math.cos(wall.angle) * y - Math.sin(wall.angle) * x;
+  return Math.sign(side) || 1;
+}
+
+function crossedRadial(prevX, prevY, x, y, wall) {
+  const before = radialSide(prevX, prevY, wall);
+  const after = radialSide(x, y, wall);
+  if (before === after) return false;
+  const dx = x - prevX;
+  const dy = y - prevY;
+  const denom = Math.cos(wall.angle) * dy - Math.sin(wall.angle) * dx;
+  if (Math.abs(denom) < 1e-8) return false;
+  const t = (Math.sin(wall.angle) * prevX - Math.cos(wall.angle) * prevY) / denom;
+  if (t < 0 || t > 1) return false;
+  const hx = prevX + dx * t;
+  const hy = prevY + dy * t;
+  const proj = hx * Math.cos(wall.angle) + hy * Math.sin(wall.angle);
+  return proj >= wall.r0 - 0.01 && proj <= wall.r1 + 0.01;
+}
+
+function crossedArc(prevX, prevY, x, y, wall) {
+  const prevR = Math.hypot(prevX, prevY);
+  const nextR = Math.hypot(x, y);
+  if ((prevR - wall.r) * (nextR - wall.r) > 0) return false;
+  const steps = 4;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const px = prevX + (x - prevX) * t;
+    const py = prevY + (y - prevY) * t;
+    const r = Math.hypot(px, py);
+    if ((prevR - wall.r) * (r - wall.r) > 0) continue;
+    const angle = Math.atan2(py, px);
+    return angleInArc(angle, wall.a0, wall.a1);
   }
-  return angle;
+  return false;
+}
+
+function keepSide(prevX, prevY, x, y, radius, wall) {
+  if (wall.type === "radial") {
+    if (!crossedRadial(prevX, prevY, x, y, wall)) return { x, y };
+    const side = radialSide(prevX, prevY, wall);
+    const nx = -Math.sin(wall.angle) * side;
+    const ny = Math.cos(wall.angle) * side;
+    const closest = closestOnRadial(x, y, wall);
+    return { x: closest.x + nx * radius, y: closest.y + ny * radius };
+  }
+  if (!crossedArc(prevX, prevY, x, y, wall)) return { x, y };
+  const prevR = Math.hypot(prevX, prevY);
+  const side = prevR <= wall.r ? -1 : 1;
+  const angle = Math.atan2(prevY, prevX);
+  const held = wall.r + side * radius;
+  return polarToXY(Math.max(held, 0.01), angle);
+}
+
+function pushOut(x, y, radius, walls, prevX, prevY) {
+  for (let pass = 0; pass < 6; pass++) {
+    let moved = false;
+    for (const wall of walls) {
+      const closest = closestOnWall(x, y, wall);
+      let dx = x - closest.x;
+      let dy = y - closest.y;
+      let dist = Math.hypot(dx, dy);
+      if (dist >= radius - 1e-4) continue;
+      if (dist < 1e-5) {
+        const fromPrev = closestOnWall(prevX, prevY, wall);
+        dx = prevX - fromPrev.x;
+        dy = prevY - fromPrev.y;
+        dist = Math.hypot(dx, dy);
+        if (dist < 1e-5) {
+          if (wall.type === "radial") {
+            const side = radialSide(prevX, prevY, wall);
+            dx = -Math.sin(wall.angle) * side;
+            dy = Math.cos(wall.angle) * side;
+          } else {
+            const side = Math.hypot(prevX, prevY) <= wall.r ? -1 : 1;
+            const angle = Math.atan2(y, x) || Math.atan2(prevY, prevX);
+            dx = Math.cos(angle) * side;
+            dy = Math.sin(angle) * side;
+          }
+          dist = 1;
+        }
+      }
+      const push = (radius - Math.min(dist, radius)) / dist;
+      x += dx * push;
+      y += dy * push;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  return { x, y };
 }
 
 function slideOnce(x, y, dx, dy, radius, walls) {
-  const r = Math.hypot(x, y);
-  if (r < 14) return { x: x + dx, y: y + dy };
-  const rx = x / r;
-  const ry = y / r;
-  const radial = dx * rx + dy * ry;
-  const tangential = dx * -ry + dy * rx;
-  const angle = Math.atan2(y, x);
-  const nextR = clampRadial(r, r + radial, angle, radius, walls);
-  if (nextR < 14) return { x: x + dx, y: y + dy };
-  const nextAngle = clampAngular(angle, angle + tangential / nextR, nextR, radius, walls);
-  return polarToXY(nextR, nextAngle);
+  let nx = x + dx;
+  let ny = y + dy;
+  for (const wall of walls) {
+    const kept = keepSide(x, y, nx, ny, radius, wall);
+    nx = kept.x;
+    ny = kept.y;
+  }
+  return pushOut(nx, ny, radius, walls, x, y);
 }
 
 export function slidePosition(x, y, dx, dy, radius, walls) {
   const distance = Math.hypot(dx, dy);
   if (distance === 0) return { x, y };
-  const steps = Math.max(1, Math.ceil(distance / 3));
+  const steps = Math.max(1, Math.ceil(distance / 2.5));
   let cx = x;
   let cy = y;
   for (let i = 0; i < steps; i++) {

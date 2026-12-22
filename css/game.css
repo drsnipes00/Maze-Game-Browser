@@ -26,7 +26,53 @@ body {
   width: 100vw;
   height: 100vh;
   background: var(--night);
+  touch-action: none;
 }
+
+#title {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  padding: 28px;
+  text-align: center;
+  background: rgba(7, 8, 12, 0.82);
+}
+
+#title[hidden] { display: none; }
+
+#title h1 {
+  margin: 0;
+  font-weight: 500;
+  font-size: 34px;
+}
+
+#title p { margin: 0; max-width: 560px; }
+
+#title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+#title button, #chest button, #touch button {
+  font: inherit;
+  color: var(--ink);
+  background: rgba(8, 10, 14, 0.72);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 10px 16px;
+  cursor: pointer;
+}
+
+#title button:hover, #chest button:hover { border-color: var(--amber); color: var(--amber); }
+
+#title-controls { color: var(--muted); font-size: 14px; }
 
 #hud {
   position: fixed;
@@ -149,10 +195,12 @@ body {
 .chip.relic b { color: #f0d078; }
 .chip.trap b { color: #d5deea; }
 .chip.hour b { color: #f0d078; }
+.chip.oil b { color: #ffb15a; }
+.chip.wedge b { color: #d7c4a4; }
 .chip.key, .chip.exitkey { color: var(--muted); }
 .chip.key.lit, .chip.exitkey.lit { color: #ffd76a; background: rgba(255, 215, 106, 0.12); }
 
-#craft, #victory, #journal {
+#craft, #victory, #journal, #chest {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
@@ -171,7 +219,24 @@ body {
   pointer-events: auto;
 }
 
-#craft[hidden], #victory[hidden], #journal[hidden] { display: none; }
+#craft[hidden], #victory[hidden], #journal[hidden], #chest[hidden] { display: none; }
+
+#chest {
+  top: 118px;
+  width: min(420px, calc(100vw - 36px));
+  padding: 14px;
+  pointer-events: auto;
+}
+
+#chest-counts { margin: 8px 0 12px; color: var(--muted); }
+
+#chest-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+#chest button:disabled { opacity: 0.45; cursor: default; }
 
 #journal {
   top: 118px;
@@ -207,9 +272,60 @@ body {
 }
 
 #victory h2 { margin: 8px 0 0; font-weight: 500; }
-#victory-time, #victory-best, #victory-seed, #victory-lines { margin: 8px 0 0; }
+#victory-time, #victory-best, #victory-seed, #victory-lines, #victory-falls, #victory-story { margin: 8px 0 0; }
 #victory-best { color: var(--amber); }
-#victory-seed, #victory-lines { color: var(--muted); }
+#victory-seed, #victory-lines, #victory-falls { color: var(--muted); }
+#victory-story { max-width: 420px; }
+#victory-story[hidden] { display: none; }
+
+#touch {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+#touch[hidden] { display: none; }
+
+#stick {
+  position: absolute;
+  left: 22px;
+  bottom: 28px;
+  width: 118px;
+  height: 118px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: rgba(8, 10, 14, 0.55);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+#stick-knob {
+  position: absolute;
+  left: 39px;
+  top: 39px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(230, 196, 140, 0.85);
+}
+
+#touch-actions {
+  position: absolute;
+  right: 16px;
+  bottom: 24px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+#touch button {
+  min-width: 76px;
+  touch-action: none;
+}
+
+#touch button.held { border-color: var(--amber); color: var(--amber); }
 
 #reserves {
   background: var(--panel);
@@ -285,8 +401,20 @@ body {
 }
 
 @media (max-width: 800px) {
-  #top { grid-template-columns: 1fr auto; }
+  #top { grid-template-columns: 1fr; gap: 8px; }
   .mark { display: none; }
-  #objective { justify-self: start; font-size: 14px; }
-  #bottom { flex-direction: column; align-items: stretch; }
+  #objective { justify-self: stretch; font-size: 14px; padding: 8px 12px; }
+  #run-controls { justify-content: flex-start; }
+  #bottom {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    bottom: 12px;
+  }
+  #pack { grid-column: 1 / -1; }
+  #reserves, #clock, #ability-wrap { min-width: 0; padding: 8px; }
+  #title h1 { font-size: 26px; }
 }
+
+body.touch #bottom { bottom: 204px; }
+body.touch #controls { display: none; }

@@ -18,6 +18,7 @@ import {
   msUntilTurn,
   contentId,
   doorAt,
+  wedgeHolds,
   getCell,
   lapFromRadius,
   lapRadii,
@@ -51,12 +52,19 @@ const RING3_CALL = 320;
 const LURE_MS = 7000;
 const LURE_TOSS = 150;
 const TURN_WARN_MS = 8000;
+const OIL_MS = 14000;
+const OIL_SIGHT = 110;
+const HEARTH_REACH = 42;
+const HEARTH_BREATH = 30;
+
+export const CHEST = { r: 32, angle: 0, reach: 28 };
 
 export const PLOTS = [
   { id: "workshop", name: "Workshop", angle: Math.PI, r: 68 },
   { id: "lantern", name: "Lantern", angle: -0.2, r: 70 },
   { id: "trail", name: "Trail camp", angle: 2.55, r: 70 },
   { id: "map", name: "Map lodge", angle: 0.9, r: 70 },
+  { id: "hearth", name: "Hearth", angle: 1.95, r: 80 },
 ];
 
 export const COSTS = {
@@ -70,6 +78,9 @@ export const COSTS = {
   trap: { sap: 1, stone: 1, relics: 0 },
   trail3: { sap: 1, stone: 1, relics: 1 },
   lure: { sap: 0, stone: 0, relics: 1 },
+  oil: { sap: 2, stone: 0, relics: 0 },
+  wedge: { sap: 0, stone: 2, relics: 0 },
+  hearth: { sap: 2, stone: 2, relics: 0 },
 };
 
 export const RELIC_LINES = [
@@ -96,7 +107,7 @@ export function defaultStats() {
 }
 
 export function emptyBuildings() {
-  return { workshop: 0, lantern: 0, trail: 0, map: 0 };
+  return { workshop: 0, lantern: 0, trail: 0, map: 0, hearth: 0 };
 }
 
 function saneBuildings(raw) {
@@ -124,7 +135,8 @@ export function statsFromBuildings(buildings) {
 }
 
 export function sightRange(sim) {
-  const base = sim.stats?.viewDistance || 250;
+  let base = sim.stats?.viewDistance || 250;
+  if ((sim.oilUntil || 0) > (sim.now || 0)) base += OIL_SIGHT;
   if (sim.player?.place === "ring" && sim.player.ring === 2) return base * 0.62;
   return base;
 }
@@ -168,6 +180,9 @@ export function nextOffer(buildings, id) {
   }
   if (id === "map" && !buildings.map) {
     return { cost: COSTS.map, note: "The lodge opens onto the cells you have seen.", rank: 1 };
+  }
+  if (id === "hearth" && !buildings.hearth) {
+    return { cost: COSTS.hearth, note: "The hearth is lit. Breath returns faster beside it.", rank: 1 };
   }
   return null;
 }
@@ -224,7 +239,7 @@ function saneOpen(save) {
 }
 
 function emptyInventory() {
-  return { sap: 0, stone: 0, relics: 0, keys: emptyKeys(), hasExitKey: false, traps: 0, lures: 0 };
+  return { sap: 0, stone: 0, relics: 0, keys: emptyKeys(), hasExitKey: false, traps: 0, lures: 0, oils: 0, wedges: 0 };
 }
 
 function saneJournal(raw) {
@@ -238,6 +253,72 @@ function saneJournal(raw) {
     lines.push(index);
   }
   return lines;
+}
+
+export function nearChest(player) {
+  if (!player || player.place !== "glade") return false;
+  const here = polarToXY(player.r, player.angle);
+  const spot = polarToXY(CHEST.r, CHEST.angle);
+  return Math.hypot(here.x - spot.x, here.y - spot.y) < CHEST.reach;
+}
+
+function emptyChest() {
+  return { sap: 0, stone: 0, relics: 0 };
+}
+
+function saneWedges(raw) {
+  if (!Array.isArray(raw)) return [];
+  const wedges = [];
+  for (const item of raw) {
+    if (!item) continue;
+    const innerRing = Number(item.innerRing);
+    const localRing = Number(item.localRing);
+    const localSector = Number(item.localSector);
+    if (!Number.isInteger(innerRing) || innerRing < 1 || innerRing >= RING_COUNT) continue;
+    if (!Number.isInteger(localRing) || localRing < 1 || localRing > RING_COUNT) continue;
+    if (!Number.isInteger(localSector) || localSector < 0 || localSector >= SECTORS) continue;
+    const turnsLeft = Number.isFinite(item.turnsLeft) ? Math.max(0, Math.floor(item.turnsLeft)) : 0;
+    wedges.push({ innerRing, localRing, localSector, untilStep: turnsLeft });
+  }
+  return wedges;
+}
+
+export function nearHearth(sim) {
+  if (!sim?.buildings?.hearth || sim.player?.place !== "glade") return false;
+  const plot = PLOTS.find((item) => item.id === "hearth");
+  if (!plot) return false;
+  const here = polarToXY(sim.player.r, sim.player.angle);
+  const spot = polarToXY(plot.r, plot.angle);
+  return Math.hypot(here.x - spot.x, here.y - spot.y) < HEARTH_REACH;
+}
+
+function saneChest(raw) {
+  const chest = emptyChest();
+  if (!raw) return chest;
+  for (const item of ["sap", "stone", "relics"]) {
+    const value = Number(raw[item]);
+    chest[item] = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  }
+  return chest;
+}
+
+export function transferChest(sim, item, direction) {
+  if (!["sap", "stone", "relics"].includes(item)) return false;
+  if (direction === "in") {
+    const amount = sim.inventory[item] || 0;
+    if (!amount) return false;
+    sim.chest[item] += amount;
+    sim.inventory[item] = 0;
+  } else if (direction === "out") {
+    const amount = sim.chest[item] || 0;
+    if (!amount) return false;
+    sim.inventory[item] += amount;
+    sim.chest[item] = 0;
+  } else {
+    return false;
+  }
+  sim.dirty = true;
+  return true;
 }
 
 export function nearestPlot(player) {
@@ -319,6 +400,8 @@ export function createSim(world, save) {
   inventory.hasExitKey = Boolean(save?.inventory?.hasExitKey);
   inventory.traps = save?.inventory?.traps || 0;
   inventory.lures = save?.inventory?.lures || 0;
+  inventory.oils = save?.inventory?.oils || 0;
+  inventory.wedges = save?.inventory?.wedges || 0;
   inventory.keys = saneKeys(save);
   return {
     world,
@@ -328,6 +411,9 @@ export function createSim(world, save) {
     traps: Array.isArray(save?.traps)
       ? save.traps.filter((trap) => trap && Number.isFinite(trap.r) && Number.isFinite(trap.angle) && trap.ring >= 1)
       : [],
+    wedges: saneWedges(save?.wedges),
+    oilUntil: 0,
+    now: 0,
     open: saneOpen(save),
     exitDiscovered: Boolean(save?.exitDiscovered),
     won: Boolean(save?.won),
@@ -370,6 +456,10 @@ export function createSim(world, save) {
     spotEdge: false,
     wasSpotted: false,
     journal: saneJournal(save?.journal),
+    chest: saneChest(save?.chest),
+    chestOpen: false,
+    nearChest: false,
+    falls: Number.isFinite(save?.falls) && save.falls > 0 ? Math.floor(save.falls) : 0,
     lure: null,
     noise: null,
     noiseNoted: 0,
@@ -398,7 +488,7 @@ function playerNode(player) {
 
 function computePath(sim, offsets) {
   if (sim.player.place === "glade") return null;
-  const adj = buildGraph(sim.world, offsets, sim.open);
+  const adj = buildGraph(sim.world, offsets, sim.open, sim.wedges, sim.step);
   const ids = bfsPath(adj, playerNode(sim.player), "glade");
   if (!ids) return null;
   const pose = worldPose(sim.player, offsets);
@@ -416,7 +506,7 @@ function computePath(sim, offsets) {
   return points;
 }
 
-function nearDoorway(player, offsets, open) {
+function nearDoorway(player, offsets, open, wedges, step) {
   if (player.place !== "ring") return null;
   const worldSector = mod(sectorFromLocalAngle(player.angle) + (offsets[player.ring] || 0), SECTORS);
   const candidates = [];
@@ -427,8 +517,10 @@ function nearDoorway(player, offsets, open) {
     candidates.push(player.ring - 1);
   }
   for (const innerRing of candidates) {
-    if (!doorAt(worldSector, offsets, innerRing)) continue;
-    return { innerRing, opens: innerRing + 1, open: Boolean(open[innerRing + 1]) };
+    const aligned = doorAt(worldSector, offsets, innerRing);
+    const wedged = wedgeHolds(wedges, offsets, innerRing, worldSector, step);
+    if (!aligned && !wedged) continue;
+    return { innerRing, opens: innerRing + 1, open: Boolean(open[innerRing + 1]), wedged };
   }
   return null;
 }
@@ -510,6 +602,8 @@ function collectPickups(sim, offsets, now) {
       sim.inventory.relics += bag.relics || 0;
       sim.inventory.traps += bag.traps || 0;
       sim.inventory.lures += bag.lures || 0;
+      sim.inventory.oils += bag.oils || 0;
+      sim.inventory.wedges += bag.wedges || 0;
       if (bag.hasKey) sim.inventory.keys[2] = true;
       if (bag.keys) {
         for (let ring = 2; ring <= RING_COUNT; ring++) {
@@ -534,7 +628,7 @@ export function bagWorld(bag, offsets) {
 
 function dropPack(sim, now) {
   const inv = sim.inventory;
-  const carried = inv.sap || inv.stone || inv.relics || holdsKey(inv.keys) || inv.hasExitKey || inv.traps || inv.lures;
+  const carried = inv.sap || inv.stone || inv.relics || holdsKey(inv.keys) || inv.hasExitKey || inv.traps || inv.lures || inv.oils || inv.wedges;
   if (carried) {
     const player = sim.player;
     sim.bags.push({
@@ -550,12 +644,16 @@ function dropPack(sim, now) {
       hasExitKey: inv.hasExitKey,
       traps: inv.traps,
       lures: inv.lures,
+      oils: inv.oils,
+      wedges: inv.wedges,
     });
     setNote(sim, "The warden's strike sends you back. Your pack was left behind.", now, 4200);
   } else {
     setNote(sim, "The warden's strike sends you back to the glade.", now, 4200);
   }
   sim.inventory = emptyInventory();
+  sim.falls += 1;
+  sim.chestOpen = false;
   sim.enemy.strikeUntil = 0;
   sim.enemy.strikeRecover = now + 800;
   sim.hiding = false;
@@ -664,7 +762,7 @@ function moveEnemy(sim, dt, now, chase) {
       goalId = cellId(sim.enemy.target.ring, sim.enemy.target.lap, sim.enemy.target.sector);
     }
   }
-  const adj = buildGraph(sim.world, offsets, sim.open);
+  const adj = buildGraph(sim.world, offsets, sim.open, sim.wedges, sim.step);
   const path = bfsPath(adj, enemyNode(sim.enemy), goalId);
   if (!path || path.length < 2) {
     if (hold && sim.enemy.interest === "lure") {
@@ -772,7 +870,8 @@ export function objectiveText(sim) {
 function plotHint(plot, buildings, inventory) {
   const offer = nextOffer(buildings, plot.id);
   if (!offer) {
-    if (plot.id === "workshop") return "The workshop can craft an exit key, a trap, or a cracked hour.";
+    if (plot.id === "workshop") return "The workshop can craft an exit key, a trap, a cracked hour, lamp oil, or a door wedge.";
+    if (plot.id === "hearth") return "The hearth fills your breath.";
     return `${plot.name} is finished.`;
   }
   const affordable = canPay(inventory, offer.cost) ? "Press E." : `Needs ${costLabel(offer.cost)}.`;
@@ -825,6 +924,30 @@ export function tryCraft(sim, kind, now) {
     pay(sim.inventory, COSTS.lure);
     sim.inventory.lures += 1;
     setNote(sim, "You crack a keeper's hour. Throw it to draw the warden.", now, 2400);
+  } else if (kind === "oil") {
+    if ((sim.inventory.oils || 0) >= 2) {
+      setNote(sim, "You can carry two flasks of lamp oil.", now, 1800);
+      return;
+    }
+    if (!canPay(sim.inventory, COSTS.oil)) {
+      setNote(sim, `Lamp oil needs ${costLabel(COSTS.oil)}.`, now, 2000);
+      return;
+    }
+    pay(sim.inventory, COSTS.oil);
+    sim.inventory.oils = (sim.inventory.oils || 0) + 1;
+    setNote(sim, "You fill a flask of lamp oil. Press H to burn it.", now, 2400);
+  } else if (kind === "wedge") {
+    if ((sim.inventory.wedges || 0) >= 2) {
+      setNote(sim, "You can carry two door wedges.", now, 1800);
+      return;
+    }
+    if (!canPay(sim.inventory, COSTS.wedge)) {
+      setNote(sim, `A door wedge needs ${costLabel(COSTS.wedge)}.`, now, 2000);
+      return;
+    }
+    pay(sim.inventory, COSTS.wedge);
+    sim.inventory.wedges = (sim.inventory.wedges || 0) + 1;
+    setNote(sim, "You cut a door wedge. Press R in an open ring door.", now, 2400);
   } else {
     if (sim.inventory.traps >= 3) {
       setNote(sim, "You can carry three traps.", now, 1800);
@@ -906,7 +1029,8 @@ function refreshBreath(sim, dt, now) {
       setNote(sim, "Your breath gives out.", now, 1800);
     }
   } else {
-    sim.breath = Math.min(max, sim.breath + 12 * dt);
+    const refill = nearHearth(sim) ? HEARTH_BREATH : 12;
+    sim.breath = Math.min(max, sim.breath + refill * dt);
     if (sim.breathless && sim.breath >= max * 0.3) sim.breathless = false;
   }
 }
@@ -932,8 +1056,9 @@ function springHazard(sim, now) {
 }
 
 function shoveFromDoor(sim, now) {
-  const door = nearDoorway(sim.player, sim.offsets, sim.open);
+  const door = nearDoorway(sim.player, sim.offsets, sim.open, sim.wedges, sim.step);
   if (!door || sim.player.place !== "ring") return false;
+  if (door.wedged) return false;
   const boundary = boundaryRadius(door.innerRing);
   if (sim.player.ring === door.innerRing) sim.player.r = Math.min(sim.player.r, boundary - 62);
   else if (sim.player.ring === door.innerRing + 1) sim.player.r = Math.max(sim.player.r, boundary + 62);
@@ -948,7 +1073,8 @@ function warnTurn(sim, now) {
     sim.turnWarned = false;
     return;
   }
-  if (sim.turnWarned || !nearDoorway(sim.player, sim.offsets, sim.open)) return;
+  const door = nearDoorway(sim.player, sim.offsets, sim.open, sim.wedges, sim.step);
+  if (sim.turnWarned || !door || door.wedged) return;
   sim.turnWarned = true;
   sim.cue = "groan";
   setNote(sim, "The rings groan. Leave the doorway.", now, 2200);
@@ -1006,6 +1132,54 @@ function throwLure(sim, now) {
   setNote(sim, "The cracked hour rings where it lands.", now, 1800);
 }
 
+function expireWedges(sim) {
+  const keep = (sim.wedges || []).filter((wedge) => sim.step <= wedge.untilStep);
+  if (keep.length !== (sim.wedges || []).length) {
+    sim.wedges = keep;
+    sim.dirty = true;
+  } else {
+    sim.wedges = keep;
+  }
+}
+
+function useOil(sim, now) {
+  if ((sim.inventory.oils || 0) <= 0) {
+    setNote(sim, "Craft lamp oil at the workshop.", now, 1800);
+    return;
+  }
+  sim.inventory.oils -= 1;
+  sim.oilUntil = now + OIL_MS;
+  sim.now = now;
+  sim.dirty = true;
+  setNote(sim, "The lamp oil catches. The flame reaches farther.", now, 2200);
+}
+
+function placeWedge(sim, now) {
+  if ((sim.inventory.wedges || 0) <= 0) {
+    setNote(sim, "Craft a door wedge at the workshop.", now, 1800);
+    return;
+  }
+  const door = nearDoorway(sim.player, sim.offsets, sim.open, sim.wedges, sim.step);
+  if (!door || !door.open) {
+    setNote(sim, "Stand in an open ring door to set the wedge.", now, 2000);
+    return;
+  }
+  if (door.wedged) {
+    setNote(sim, "A wedge already holds this door.", now, 1600);
+    return;
+  }
+  sim.wedges.push({
+    innerRing: door.innerRing,
+    localRing: sim.player.ring,
+    localSector: sectorFromLocalAngle(sim.player.angle),
+    untilStep: sim.step + 1,
+  });
+  sim.inventory.wedges -= 1;
+  sim.dirty = true;
+  sim.frameWalls = collectWalls(sim.world, sim.offsets, sim.open, sim.wedges, sim.step);
+  setNote(sim, "The wedge holds the door through the next turn.", now, 2400);
+}
+
 function resolveStrike(sim, now, gap, seesFoe) {
   if (now < sim.enemy.stunUntil) {
     sim.enemy.strikeUntil = 0;
@@ -1030,6 +1204,7 @@ function resolveStrike(sim, now, gap, seesFoe) {
 
 export function update(sim, input, dt, now) {
   sim.cue = "";
+  sim.now = now;
   const step = clockStep(now, sim.debugSteps);
   const offsets = offsetsForStep(step);
   sim.step = step;
@@ -1037,6 +1212,7 @@ export function update(sim, input, dt, now) {
   if (sim.lastStep == null) sim.lastStep = step;
   else if (sim.lastStep !== step) {
     sim.lastStep = step;
+    expireWedges(sim);
     if (!shoveFromDoor(sim, now)) setNote(sim, "The rings turn.", now, 2200);
   }
 
@@ -1046,10 +1222,12 @@ export function update(sim, input, dt, now) {
     sim.offsets = jumped;
     sim.step = clockStep(now, sim.debugSteps);
     sim.lastStep = sim.step;
+    expireWedges(sim);
     if (!shoveFromDoor(sim, now)) setNote(sim, "The rings groan and turn.", now, 1800);
   }
 
-  const walls = collectWalls(sim.world, sim.offsets, sim.open);
+  expireWedges(sim);
+  const walls = collectWalls(sim.world, sim.offsets, sim.open, sim.wedges, sim.step);
   sim.frameWalls = walls;
   if (!sim.won) sim.elapsed += dt * 1000;
   if (sim.won) {
@@ -1110,11 +1288,15 @@ export function update(sim, input, dt, now) {
   mentionRing(sim, now);
   collectPickups(sim, sim.offsets, now);
 
-  sim.nearDoor = nearDoorway(sim.player, sim.offsets, sim.open);
+  sim.nearDoor = nearDoorway(sim.player, sim.offsets, sim.open, sim.wedges, sim.step);
   sim.nearPlot = nearestPlot(sim.player);
+  sim.nearChest = nearChest(sim.player);
+  if (!sim.nearChest) sim.chestOpen = false;
   warnTurn(sim, now);
   if (input.placeEdge) placeTrap(sim, now);
   if (input.throwEdge) throwLure(sim, now);
+  if (input.oilEdge) useOil(sim, now);
+  if (input.wedgeEdge) placeWedge(sim, now);
   if (input.useEdge) {
     if (sim.nearDoor && !sim.nearDoor.open && sim.inventory.keys[sim.nearDoor.opens]) {
       const opens = sim.nearDoor.opens;
@@ -1122,7 +1304,7 @@ export function update(sim, input, dt, now) {
       sim.inventory.keys[opens] = false;
       sim.nearDoor = { ...sim.nearDoor, open: true };
       sim.dirty = true;
-      sim.frameWalls = collectWalls(sim.world, sim.offsets, sim.open);
+      sim.frameWalls = collectWalls(sim.world, sim.offsets, sim.open, sim.wedges, sim.step);
       setNote(sim, `The doors into ring ${opens} open.`, now, 3600);
     } else if (atExit(sim) && sim.inventory.hasExitKey) {
       sim.won = true;
@@ -1132,6 +1314,9 @@ export function update(sim, input, dt, now) {
       setNote(sim, "The arch opens. You leave the maze.", now, 6000);
     } else if (sim.nearPlot) {
       tryBuild(sim, now);
+    } else if (sim.nearChest) {
+      sim.chestOpen = !sim.chestOpen;
+      setNote(sim, sim.chestOpen ? "The chest is open." : "The chest is shut.", now, 1400);
     } else if (atExit(sim)) {
       setNote(sim, "The arch is sealed. Craft a key at the workshop.", now, 2400);
     }
@@ -1185,10 +1370,13 @@ export function update(sim, input, dt, now) {
   else if (sim.nearDoor && !sim.nearDoor.open && sim.inventory.keys[sim.nearDoor.opens]) {
     sim.hint = `Press E to set the gold key in the door to ring ${sim.nearDoor.opens}.`;
   } else if (sim.nearDoor && !sim.nearDoor.open) sim.hint = "A barred door leads farther out.";
-  else if (sim.nearDoor) sim.hint = "An open door is in reach.";
+  else if (sim.nearDoor && sim.nearDoor.wedged) sim.hint = "The wedge holds this door through the next turn.";
+  else if (sim.nearDoor) sim.hint = "An open door is in reach. Press R to set a wedge.";
+  else if (nearHearth(sim) && sim.breath < (sim.stats.breathMax || 100)) sim.hint = "The hearth fills your breath.";
   else if (atExit(sim) && sim.inventory.hasExitKey) sim.hint = "Press E to open the arch.";
   else if (atExit(sim)) sim.hint = "The arch is sealed.";
   else if (sim.nearPlot) sim.hint = plotHint(sim.nearPlot, sim.buildings, sim.inventory);
+  else if (sim.nearChest) sim.hint = sim.chestOpen ? "The chest holds what you leave in the glade." : "Press E to open the chest.";
   else if (sim.danger > 0) sim.hint = "Hold Ctrl to hide before he turns.";
 }
 

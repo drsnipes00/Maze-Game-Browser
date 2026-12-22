@@ -3,14 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Glade Maze</title>
+    <title>Warden's Labyrinth</title>
     <link rel="stylesheet" href="css/game.css" />
   </head>
   <body>
     <canvas id="view"></canvas>
+    <div id="title">
+      <p class="mark">Warden's Labyrinth</p>
+      <h1>The rings turn around the glade.</h1>
+      <p>Gather sap, stone, and relics. Raise the glade. Find the gold keys, craft the exit key, and leave before the warden's gaze finds you.</p>
+      <div id="title-actions">
+        <button id="continue-run" type="button" hidden>Continue</button>
+        <button id="enter-glade" type="button">Enter the glade</button>
+        <button id="title-new" type="button">New run</button>
+      </div>
+      <p id="title-controls">WASD or the stick moves. Drag or the mouse aims. Shift or Sprint runs. Ctrl or Hide keeps you still. E uses, F sets a trap, G throws a cracked hour, H burns lamp oil, R sets a door wedge, Space draws the path home.</p>
+    </div>
     <div id="hud">
       <div id="top">
-        <p class="mark">Glade Maze</p>
+        <p class="mark">Warden's Labyrinth</p>
         <p id="objective">Find the gold key in the inner maze.</p>
         <div id="run-controls">
           <button id="journal-toggle" type="button">Journal</button>
@@ -27,6 +38,20 @@
           <button type="button" id="craft-key">Exit key</button>
           <button type="button" id="craft-trap">Stun trap</button>
           <button type="button" id="craft-lure">Cracked hour</button>
+          <button type="button" id="craft-oil">Lamp oil</button>
+          <button type="button" id="craft-wedge">Door wedge</button>
+        </div>
+        <div id="chest" hidden>
+          <p class="mark">Chest</p>
+          <p id="chest-counts"></p>
+          <div id="chest-actions">
+            <button type="button" data-item="sap" data-dir="in">Store sap</button>
+            <button type="button" data-item="sap" data-dir="out">Take sap</button>
+            <button type="button" data-item="stone" data-dir="in">Store stone</button>
+            <button type="button" data-item="stone" data-dir="out">Take stone</button>
+            <button type="button" data-item="relics" data-dir="in">Store relics</button>
+            <button type="button" data-item="relics" data-dir="out">Take relics</button>
+          </div>
         </div>
         <div id="journal" hidden>
           <p class="mark">Journal</p>
@@ -40,6 +65,8 @@
           <p id="victory-best"></p>
           <p id="victory-seed"></p>
           <p id="victory-lines"></p>
+          <p id="victory-falls"></p>
+          <p id="victory-story" hidden></p>
         </div>
         <div id="bottom">
         <div id="pack">
@@ -48,6 +75,8 @@
           <span class="chip relic">Relics <b id="relics">0</b></span>
           <span class="chip trap">Traps <b id="traps">0</b></span>
           <span class="chip hour">Hours <b id="hours">0</b></span>
+          <span class="chip oil">Oil <b id="oils">0</b></span>
+          <span class="chip wedge">Wedges <b id="wedges">0</b></span>
           <span class="chip key" id="key">No gold key</span>
           <span class="chip exitkey" id="exit-key">No exit key</span>
         </div>
@@ -71,7 +100,22 @@
           <strong id="ability">Path ready</strong>
         </div>
       </div>
-      <p id="controls">WASD move · Left Shift sprint · mouse aims · Space path · E build or use a gold key · F set trap · G throw a cracked hour · hold Ctrl to hide · ] turn the rings</p>
+      <p id="controls">WASD move · Left Shift sprint · mouse aims · Space path · E build, chest, or gold key · F set trap · G throw a cracked hour · H burn lamp oil · R set a door wedge · hold Ctrl to hide · ] turn the rings</p>
+    </div>
+    <div id="touch" hidden>
+      <div id="stick" aria-label="Move">
+        <div id="stick-knob"></div>
+      </div>
+      <div id="touch-actions">
+        <button type="button" data-hold="sprint">Sprint</button>
+        <button type="button" data-hold="hide">Hide</button>
+        <button type="button" data-edge="space">Path</button>
+        <button type="button" data-edge="use">Use</button>
+        <button type="button" data-edge="trap">Trap</button>
+        <button type="button" data-edge="hour">Hour</button>
+        <button type="button" data-edge="oil">Oil</button>
+        <button type="button" data-edge="wedge">Wedge</button>
+      </div>
     </div>
     <script type="module" src="js/main.js"></script>
   </body>

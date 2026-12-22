@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
-import { SECTOR_ANGLE, boundaryRadius, collectWalls, contentId, createWorld, getCell, lapRadii, offsetsForStep, worldPose } from "../js/world.js";
+import { SECTOR_ANGLE, boundaryRadius, collectWalls, contentId, createWorld, getCell, lapRadii, offsetsForStep, sectorAngles, worldPose } from "../js/world.js";
 import {
   CATCH_RADIUS,
   COSTS,
   PLOTS,
   RELIC_LINES,
   canPay,
+  CHEST,
   createSim,
   hideStartedInTime,
+  nearChest,
+  transferChest,
   inViewCone,
   nearestPlot,
   nextOffer,
+  nearHearth,
   sightRange,
   statsFromBuildings,
   tryBuild,
@@ -119,6 +123,7 @@ update(late, stillInput(true), 0.016, 5000);
 assert.equal(late.player.place, "glade");
 assert.equal(late.bags.length, 1);
 assert.equal(late.bags[0].hasExitKey, true);
+assert.equal(late.falls, 1);
 
 const ducked = createSim(createWorld(), null);
 ducked.player = { place: "ring", ring: 1, r: 255, angle: 1 };
@@ -329,5 +334,90 @@ assert.equal(missed.enemy.strikeUntil, 0);
 assert.match(missed.note, /misses/);
 
 assert.equal(RELIC_LINES.length, 8);
+
+const chestSim = createSim(createWorld(), null);
+chestSim.player = { place: "glade", ring: 0, r: CHEST.r, angle: CHEST.angle };
+assert.equal(nearChest(chestSim.player), true);
+assert.equal(nearestPlot(chestSim.player), null);
+chestSim.inventory.sap = 5;
+chestSim.inventory.stone = 2;
+chestSim.inventory.relics = 1;
+update(chestSim, { ...stillInput(false), useEdge: true }, 0.016, 2000);
+assert.equal(chestSim.chestOpen, true);
+assert.equal(transferChest(chestSim, "sap", "in"), true);
+assert.equal(chestSim.inventory.sap, 0);
+assert.equal(chestSim.chest.sap, 5);
+assert.equal(transferChest(chestSim, "relics", "in"), true);
+chestSim.inventory.keys[2] = true;
+assert.equal(transferChest(chestSim, "keys", "in"), false);
+assert.equal(chestSim.inventory.keys[2], true);
+assert.equal(transferChest(chestSim, "sap", "out"), true);
+assert.equal(chestSim.inventory.sap, 5);
+assert.equal(chestSim.chest.relics, 1);
+
+const oilSim = createSim(createWorld(), null);
+oilSim.buildings.workshop = 1;
+oilSim.inventory.sap = 2;
+tryCraft(oilSim, "oil", 0);
+assert.equal(oilSim.inventory.oils, 1);
+assert.equal(oilSim.inventory.sap, 0);
+oilSim.player = { place: "ring", ring: 2, r: 500, angle: 1 };
+oilSim.enemy.stunUntil = 1e15;
+update(oilSim, { ...stillInput(false), oilEdge: true }, 0.016, 2000);
+assert.equal(oilSim.inventory.oils, 0);
+assert.ok(sightRange(oilSim) > oilSim.stats.viewDistance * 0.62);
+assert.ok(oilSim.oilUntil > 2000);
+
+const hearthPlot = PLOTS.find((plot) => plot.id === "hearth");
+const hearthSim = createSim(createWorld(), null);
+hearthSim.player = { place: "glade", ring: 0, r: hearthPlot.r, angle: hearthPlot.angle };
+assert.equal(nearestPlot(hearthSim.player).id, "hearth");
+hearthSim.inventory.sap = 2;
+hearthSim.inventory.stone = 2;
+assert.equal(tryBuild(hearthSim, 0), true);
+assert.equal(hearthSim.buildings.hearth, 1);
+assert.equal(nearHearth(hearthSim), true);
+hearthSim.breath = 10;
+hearthSim.enemy.stunUntil = 1e15;
+update(hearthSim, stillInput(false), 0.5, 3000);
+assert.ok(hearthSim.breath > 20);
+
+const wedgeSim = createSim(createWorld(), null);
+wedgeSim.buildings.workshop = 1;
+wedgeSim.inventory.stone = 2;
+tryCraft(wedgeSim, "wedge", 0);
+assert.equal(wedgeSim.inventory.wedges, 1);
+wedgeSim.open = { 2: true, 3: false, 4: false };
+wedgeSim.player = {
+  place: "ring",
+  ring: 1,
+  r: boundaryRadius(1) - 20,
+  angle: (2 + 0.5) * SECTOR_ANGLE,
+};
+wedgeSim.enemy.stunUntil = 1e15;
+update(wedgeSim, stillInput(false), 0.016, 1000);
+assert.equal(wedgeSim.nearDoor?.open, true);
+update(wedgeSim, { ...stillInput(false), wedgeEdge: true }, 0.016, 1100);
+assert.equal(wedgeSim.inventory.wedges, 0);
+assert.equal(wedgeSim.wedges.length, 1);
+const heldR = wedgeSim.player.r;
+update(wedgeSim, { ...stillInput(false), debugEdge: true }, 0.016, 1200);
+assert.equal(wedgeSim.wedges.length, 1);
+assert.ok(wedgeSim.player.r > boundaryRadius(1) - 40);
+assert.ok(Math.abs(wedgeSim.player.r - heldR) < 8);
+assert.equal(wedgeSim.nearDoor?.wedged, true);
+const heldWalls = collectWalls(wedgeSim.world, wedgeSim.offsets, wedgeSim.open, wedgeSim.wedges, wedgeSim.step);
+const openWalls = collectWalls(wedgeSim.world, wedgeSim.offsets, wedgeSim.open);
+const ringEdge = boundaryRadius(1);
+const wedge = wedgeSim.wedges[0];
+const worldSector = (wedge.localSector + (wedgeSim.offsets[wedge.localRing] || 0)) % 16;
+const [heldA0, heldA1] = sectorAngles(worldSector);
+const sectorWall = (walls) => walls.some((wall) => (
+  wall.type === "arc" && wall.r === ringEdge && Math.abs(wall.a0 - heldA0) < 1e-6 && Math.abs(wall.a1 - heldA1) < 1e-6
+));
+assert.equal(sectorWall(heldWalls), false);
+if (sectorWall(openWalls)) assert.equal(sectorWall(heldWalls), false);
+update(wedgeSim, { ...stillInput(false), debugEdge: true }, 0.016, 1300);
+assert.equal(wedgeSim.wedges.length, 0);
 
 console.log("build tests passed");
