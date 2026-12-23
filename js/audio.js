@@ -73,6 +73,44 @@ function groan() {
   tone(55, 0.4, 0.06, "sine");
 }
 
+function ringTurn() {
+  if (!ctx || !noise) return;
+  const now = ctx.currentTime;
+  const duration = 2.6;
+  const src = ctx.createBufferSource();
+  src.buffer = noise;
+  src.loop = true;
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(95, now);
+  filter.frequency.linearRampToValueAtTime(210, now + duration * 0.45);
+  filter.frequency.linearRampToValueAtTime(85, now + duration);
+  const amp = ctx.createGain();
+  amp.gain.setValueAtTime(0.001, now);
+  amp.gain.linearRampToValueAtTime(0.11, now + 0.35);
+  amp.gain.setValueAtTime(0.11, now + duration - 0.55);
+  amp.gain.exponentialRampToValueAtTime(0.001, now + duration);
+  src.connect(filter);
+  filter.connect(amp);
+  amp.connect(ctx.destination);
+  src.start(now);
+  src.stop(now + duration);
+
+  const osc = ctx.createOscillator();
+  const oscAmp = ctx.createGain();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(46, now);
+  osc.frequency.linearRampToValueAtTime(58, now + duration * 0.5);
+  osc.frequency.linearRampToValueAtTime(42, now + duration);
+  oscAmp.gain.setValueAtTime(0.001, now);
+  oscAmp.gain.linearRampToValueAtTime(0.06, now + 0.3);
+  oscAmp.gain.exponentialRampToValueAtTime(0.001, now + duration);
+  osc.connect(oscAmp);
+  oscAmp.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + duration);
+}
+
 function strike() {
   noiseBurst(0.08, 0.14, 400);
   tone(180, 0.12, 0.08, "sawtooth");
@@ -92,6 +130,7 @@ function shove() {
 export function playEar(sim, now) {
   if (!ctx) return;
   if (sim.spotEdge) spotSting();
+  if (sim.turnEdge) ringTurn();
   if (sim.cue === "alarm") alarm();
   if (sim.cue === "snare") snare();
   if (sim.cue === "groan") groan();

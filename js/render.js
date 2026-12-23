@@ -28,7 +28,7 @@ const VIEW_SPAN = 540;
 const buffers = {};
 const images = {};
 const patterns = {};
-const gait = { px: null, py: null, fx: null, fy: null, playerUntil: 0, foeUntil: 0 };
+const gait = { playerUntil: 0, foeUntil: 0 };
 let patternCanvas = null;
 
 const SPRITE_FILES = [
@@ -157,15 +157,9 @@ function wardenSprite(sim, now, facing) {
   return `warden-${band}-${moving ? "walk" : "idle"}-${frameBit(now, moving ? 160 : 420)}`;
 }
 
-function noteMotion(pose, foe, now) {
-  if (gait.px != null) {
-    if (Math.hypot(pose.x - gait.px, pose.y - gait.py) > 0.12) gait.playerUntil = now + 140;
-    if (Math.hypot(foe.x - gait.fx, foe.y - gait.fy) > 0.12) gait.foeUntil = now + 140;
-  }
-  gait.px = pose.x;
-  gait.py = pose.y;
-  gait.fx = foe.x;
-  gait.fy = foe.y;
+function noteMotion(sim, now) {
+  if (sim.playerMoved) gait.playerUntil = now + 140;
+  if (sim.foeMoved) gait.foeUntil = now + 140;
 }
 
 export function cameraScale(width, height) {
@@ -185,14 +179,14 @@ function buffer(name, width, height) {
   return canvas;
 }
 
-function applyCamera(ctx, pose, scale, dpr, width, height) {
+function applyCamera(ctx, pose, scale, dpr, width, height, shakeX = 0, shakeY = 0) {
   ctx.setTransform(
     dpr * scale,
     0,
     0,
     dpr * scale,
-    dpr * (width / 2 - pose.x * scale),
-    dpr * (height / 2 - pose.y * scale),
+    dpr * (width / 2 - pose.x * scale + shakeX),
+    dpr * (height / 2 - pose.y * scale + shakeY),
   );
 }
 
@@ -425,12 +419,12 @@ function drawChest(ctx, sim) {
   ctx.restore();
 }
 
-function drawFloors(ctx, sim) {
+function drawFloors(ctx, sim, offsets) {
   for (let ring = 1; ring <= RING_COUNT; ring++) {
-    const offset = sim.offsets[ring];
+    const offset = offsets[ring] || 0;
     const pattern = floorPattern(ctx, ring, offset);
     for (const cell of sim.world.cells[ring]) {
-      const worldSector = (cell.sector + offset) % SECTORS;
+      const worldSector = mod(cell.sector + offset, SECTORS);
       const [a0, a1] = sectorAngles(worldSector);
       const { inner, outer } = lapRadii(ring, cell.lap);
       ctx.fillStyle = pattern || floorColor(cell, ring);
@@ -450,6 +444,24 @@ function drawFloors(ctx, sim) {
       }
     }
   }
+}
+
+function drawRingSeams(ctx, sim, now) {
+  const turning = sim.turning || 0;
+  if (turning <= 0.01) return;
+  ctx.save();
+  ctx.strokeStyle = `rgba(232, 208, 164, ${0.32 * turning})`;
+  ctx.lineWidth = 3;
+  ctx.setLineDash([12, 16]);
+  for (let ring = 0; ring < RING_COUNT; ring++) {
+    const r = ring === 0 ? R.glade : boundaryRadius(ring);
+    ctx.lineDashOffset = (ring % 2 === 0 ? -1 : 1) * (now * 0.08);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
 }
 
 function drawWalls(ctx, walls) {
@@ -508,11 +520,11 @@ function drawWalls(ctx, walls) {
   }
 }
 
-function drawItems(ctx, sim, now) {
+function drawItems(ctx, sim, now, offsets) {
   for (let ring = 1; ring <= RING_COUNT; ring++) {
     for (const cell of sim.world.cells[ring]) {
       if (!cell.sap && !cell.stone && !cell.relic && !cell.key) continue;
-      const center = cellCenter(ring, cell.lap, cell.sector, sim.offsets[ring]);
+      const center = cellCenter(ring, cell.lap, cell.sector, offsets[ring]);
       const bob = Math.sin(now / 280 + cell.sector + ring) * 3;
       const x = center.x + Math.cos(center.angle) * bob;
       const y = center.y + Math.sin(center.angle) * bob;
@@ -566,7 +578,7 @@ function drawItems(ctx, sim, now) {
   for (let ring = 1; ring <= RING_COUNT; ring++) {
     for (const cell of sim.world.cells[ring]) {
       if (!cell.hazard || cell.hazardSprung) continue;
-      const center = cellCenter(ring, cell.lap, cell.sector, sim.offsets[ring]);
+      const center = cellCenter(ring, cell.lap, cell.sector, offsets[ring]);
       ctx.save();
       ctx.translate(center.x, center.y);
       ctx.rotate(center.angle);
@@ -597,7 +609,7 @@ function drawItems(ctx, sim, now) {
 
   for (const wedge of sim.wedges || []) {
     if (sim.step > wedge.untilStep) continue;
-    const worldSector = wedgeWorldSector(wedge, sim.offsets);
+    const worldSector = wedgeWorldSector(wedge, offsets);
     const [a0, a1] = sectorAngles(worldSector);
     const angle = (a0 + a1) / 2;
     const spot = polarToXY(boundaryRadius(wedge.innerRing), angle);
@@ -618,7 +630,7 @@ function drawItems(ctx, sim, now) {
   }
 
   for (const trap of sim.traps) {
-    const angle = trap.ring ? localToWorldAngle(trap.angle, sim.offsets[trap.ring] || 0) : trap.angle;
+    const angle = trap.ring ? localToWorldAngle(trap.angle, offsets[trap.ring] || 0) : trap.angle;
     const spot = polarToXY(trap.r, angle);
     ctx.strokeStyle = "#d7dde8";
     ctx.lineWidth = 2;
@@ -629,7 +641,7 @@ function drawItems(ctx, sim, now) {
   }
 
   if (sim.lure && now < sim.lure.until) {
-    const angle = localToWorldAngle(sim.lure.angle, sim.offsets[sim.lure.ring] || 0);
+    const angle = localToWorldAngle(sim.lure.angle, offsets[sim.lure.ring] || 0);
     const spot = polarToXY(sim.lure.r, angle);
     ctx.strokeStyle = "rgba(240, 208, 120, 0.85)";
     ctx.lineWidth = 2;
@@ -645,7 +657,7 @@ function drawItems(ctx, sim, now) {
   }
 
   for (const bag of sim.bags) {
-    const spot = bagWorld(bag, sim.offsets);
+    const spot = bagWorld(bag, offsets);
     drawShadow(ctx, spot.x, spot.y + 6, 8, 3, 0.3);
     if (!drawSprite(ctx, "items-pack", spot.x, spot.y, 22, { anchor: 0.62 })) {
       ctx.fillStyle = "#8d6238";
@@ -869,12 +881,15 @@ export function render(ctx, canvas, sim, now) {
     canvas.width = bw;
     canvas.height = bh;
   }
+  const offsets = sim.displayOffsets || sim.offsets;
   if (!sim.frameWalls.length) {
-    sim.frameWalls = collectWalls(sim.world, sim.offsets, sim.open, sim.wedges, sim.step);
+    sim.frameWalls = collectWalls(sim.world, offsets, sim.open, sim.wedges, sim.step);
   }
-  const pose = worldPose(sim.player, sim.offsets);
-  const foe = enemyPosition(sim);
-  noteMotion(pose, foe, now);
+  const pose = worldPose(sim.player, offsets);
+  noteMotion(sim, now);
+  const turning = sim.turning || 0;
+  const shakeX = turning > 0 ? Math.sin(now * 0.045) * 2.2 * turning : 0;
+  const shakeY = turning > 0 ? Math.cos(now * 0.063) * 1.8 * turning : 0;
   const scale = cameraScale(width, height);
   const scene = buffer("scene", bw, bh);
   const mask = buffer("mask", bw, bh);
@@ -886,15 +901,16 @@ export function render(ctx, canvas, sim, now) {
   maskCtx.setTransform(1, 0, 0, 1, 0, 0);
   maskCtx.clearRect(0, 0, bw, bh);
 
-  applyCamera(sceneCtx, pose, scale, dpr, width, height);
+  applyCamera(sceneCtx, pose, scale, dpr, width, height, shakeX, shakeY);
   drawGlade(sceneCtx, sim, now);
-  drawFloors(sceneCtx, sim);
+  drawFloors(sceneCtx, sim, offsets);
+  drawRingSeams(sceneCtx, sim, now);
   drawWalls(sceneCtx, sim.frameWalls);
-  drawItems(sceneCtx, sim, now);
+  drawItems(sceneCtx, sim, now, offsets);
   drawWardenCone(sceneCtx, sim);
   drawEnemy(sceneCtx, sim, now);
 
-  applyCamera(maskCtx, pose, scale, dpr, width, height);
+  applyCamera(maskCtx, pose, scale, dpr, width, height, shakeX, shakeY);
   const vision = drawMask(maskCtx, sim, pose);
   const near = nearPoints(pose, sim.frameWalls, NEAR_SIGHT);
 
@@ -908,7 +924,7 @@ export function render(ctx, canvas, sim, now) {
   ctx.fillRect(0, 0, bw, bh);
   ctx.drawImage(scene, 0, 0);
 
-  applyCamera(ctx, pose, scale, dpr, width, height);
+  applyCamera(ctx, pose, scale, dpr, width, height, shakeX, shakeY);
   ctx.imageSmoothingEnabled = true;
   ctx.fillStyle = "rgba(255, 176, 90, 0.08)";
   fillPoints(ctx, vision);
@@ -918,10 +934,10 @@ export function render(ctx, canvas, sim, now) {
   drawPath(ctx, sim, now);
   drawDanger(ctx, sim, pose);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  drawMap(ctx, sim, dpr);
+  drawMap(ctx, sim, dpr, offsets);
 }
 
-function drawMap(ctx, sim, dpr) {
+function drawMap(ctx, sim, dpr, offsets) {
   if (!sim.buildings.map) return;
   const x = 18 * dpr;
   const y = 88 * dpr;
@@ -956,7 +972,7 @@ function drawMap(ctx, sim, dpr) {
   ctx.fill();
 
   for (let ring = 1; ring <= RING_COUNT; ring++) {
-    const offset = sim.offsets[ring] || 0;
+    const offset = offsets[ring] || 0;
     for (const cell of sim.world.cells[ring]) {
       const seen = sim.seen.has(`${ring}-${cell.lap}-${cell.sector}`);
       const worldSector = mod(cell.sector + offset, SECTORS);
@@ -974,7 +990,7 @@ function drawMap(ctx, sim, dpr) {
     strokeWall(ctx, wall);
   };
   for (const wall of sim.frameWalls) {
-    if (!mapWallSeen(sim, wall)) continue;
+    if (!mapWallSeen(sim, wall, offsets)) continue;
     if (wall.kind === "door") strokeMapWall(wall, "#e2b07a", 1.7 * dpr);
     else if (wall.kind === "exit") strokeMapWall(wall, "#9ec0ff", 1.8 * dpr);
     else strokeMapWall(wall, "#e6ebf5", 1.45 * dpr);
@@ -986,7 +1002,7 @@ function drawMap(ctx, sim, dpr) {
   ctx.arc(gate.x, gate.y, 7, 0, Math.PI * 2);
   ctx.fill();
 
-  const pose = worldPose(sim.player, sim.offsets);
+  const pose = worldPose(sim.player, offsets);
   ctx.fillStyle = "#f4e7d0";
   ctx.beginPath();
   ctx.arc(pose.x, pose.y, 8, 0, Math.PI * 2);
@@ -1000,20 +1016,20 @@ function drawMap(ctx, sim, dpr) {
   ctx.restore();
 }
 
-function mapWallSeen(sim, wall) {
+function mapWallSeen(sim, wall, offsets) {
   if (wall.type === "radial") {
     const angle = wall.angle;
     const r = (wall.r0 + wall.r1) / 2;
-    return cellSeenAt(sim, r, angle - 0.02) || cellSeenAt(sim, r, angle + 0.02);
+    return cellSeenAt(sim, r, angle - 0.02, offsets) || cellSeenAt(sim, r, angle + 0.02, offsets);
   }
   const angle = (wall.a0 + wall.a1) / 2;
-  return cellSeenAt(sim, wall.r - 8, angle) || cellSeenAt(sim, wall.r + 8, angle);
+  return cellSeenAt(sim, wall.r - 8, angle, offsets) || cellSeenAt(sim, wall.r + 8, angle, offsets);
 }
 
-function cellSeenAt(sim, r, angle) {
+function cellSeenAt(sim, r, angle, offsets) {
   if (r < R.glade) return true;
   const point = polarToXY(r, angle);
-  const pose = poseFromCartesian(point.x, point.y, sim.offsets);
+  const pose = poseFromCartesian(point.x, point.y, offsets);
   if (!pose || pose.place !== "ring") return false;
   const lap = lapFromRadius(pose.ring, pose.r);
   const sector = Math.floor(mod(pose.angle, Math.PI * 2) / SECTOR_ANGLE) % SECTORS;

@@ -30,12 +30,14 @@ import {
   polarToXY,
   poseFromCartesian,
   sectorFromLocalAngle,
+  shortestSectorDelta,
   slidePosition,
   worldPose,
 } from "./world.js";
 
 export const CATCH_RADIUS = 24;
 export const WARN_RADIUS = 120;
+export const TURN_DURATION_MS = 2800;
 const ENEMY_SPEED = 64;
 const CHASE_SPEED = 126;
 export const WARDEN_SIGHT = 188;
@@ -469,9 +471,75 @@ export function createSim(world, save) {
     lastStep: null,
     frameWalls: [],
     offsets: offsetsForStep(0),
+    displayOffsets: offsetsForStep(0),
+    turn: null,
+    turning: 0,
+    turnEdge: false,
+    playerMoved: false,
+    foeMoved: false,
     spotted: false,
     step: 0,
   };
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
+}
+
+function startTurn(sim, fromOffsets, toOffsets, now) {
+  const from = {};
+  const delta = {};
+  let any = false;
+  for (let ring = 1; ring <= RING_COUNT; ring++) {
+    const startVal = fromOffsets?.[ring] ?? toOffsets[ring] ?? 0;
+    const d = shortestSectorDelta(startVal, toOffsets[ring] ?? 0);
+    from[ring] = startVal;
+    delta[ring] = d;
+    if (Math.abs(d) > 1e-6) any = true;
+  }
+  if (!any) {
+    sim.turn = null;
+    sim.turning = 0;
+    sim.displayOffsets = { ...toOffsets };
+    return;
+  }
+  sim.turn = { start: now, duration: TURN_DURATION_MS, from, delta };
+  sim.turnEdge = true;
+}
+
+function updateTurn(sim, now) {
+  if (!sim.turn) {
+    sim.displayOffsets = { ...sim.offsets };
+    sim.turning = 0;
+    return;
+  }
+  const raw = Math.max(0, Math.min(1, (now - sim.turn.start) / sim.turn.duration));
+  if (raw >= 1) {
+    sim.turn = null;
+    sim.displayOffsets = { ...sim.offsets };
+    sim.turning = 0;
+    return;
+  }
+  const eased = easeInOutCubic(raw);
+  const next = {};
+  for (let ring = 1; ring <= RING_COUNT; ring++) {
+    next[ring] = mod(sim.turn.from[ring] + sim.turn.delta[ring] * eased, SECTORS);
+  }
+  sim.displayOffsets = next;
+  sim.turning = Math.sin(raw * Math.PI);
+}
+
+function clearSeamOverlap(sim) {
+  const clearance = PLAYER_RADIUS + 3;
+  if (sim.player.place === "glade") {
+    if (sim.player.r > R.glade - clearance) sim.player.r = R.glade - clearance;
+    return;
+  }
+  if (sim.player.place !== "ring") return;
+  const inner = sim.player.ring === 1 ? R.glade : boundaryRadius(sim.player.ring - 1);
+  const outer = boundaryRadius(sim.player.ring);
+  if (sim.player.r < inner + clearance) sim.player.r = inner + clearance;
+  else if (sim.player.ring < RING_COUNT && sim.player.r > outer - clearance) sim.player.r = outer - clearance;
 }
 
 function setNote(sim, text, now, ms = 3200) {
@@ -486,12 +554,12 @@ function playerNode(player) {
   return cellId(player.ring, lap, sector);
 }
 
-function computePath(sim, offsets) {
+function computePath(sim, offsets, visualOffsets = offsets) {
   if (sim.player.place === "glade") return null;
   const adj = buildGraph(sim.world, offsets, sim.open, sim.wedges, sim.step);
   const ids = bfsPath(adj, playerNode(sim.player), "glade");
   if (!ids) return null;
-  const pose = worldPose(sim.player, offsets);
+  const pose = worldPose(sim.player, visualOffsets);
   const points = [];
   for (const id of ids) {
     if (id === "glade") {
@@ -499,7 +567,7 @@ function computePath(sim, offsets) {
       points.push(polarToXY(48, GATE_ANGLE));
     } else {
       const { ring, lap, sector } = parseCellId(id);
-      points.push(cellCenter(ring, lap, sector, offsets[ring]));
+      points.push(cellCenter(ring, lap, sector, visualOffsets[ring]));
     }
   }
   if (points.length) points[0] = { x: pose.x, y: pose.y };
@@ -701,6 +769,7 @@ function stepEnemy(sim, dest, step, offsets, walls) {
   const next = slidePosition(pos.x, pos.y, (dx / dist) * move, (dy / dist) * move, 11, walls);
   const pose = poseFromCartesian(next.x, next.y, offsets);
   if (pose.place !== "ring") return dist;
+  if (Math.hypot(next.x - pos.x, next.y - pos.y) > 0.12) sim.foeMoved = true;
   sim.enemy.ring = pose.ring;
   sim.enemy.r = pose.r;
   sim.enemy.angle = pose.angle;
@@ -742,6 +811,7 @@ function moveEnemy(sim, dt, now, chase) {
     return;
   }
   const offsets = sim.offsets;
+  const visOffsets = sim.displayOffsets || offsets;
   const walls = sim.frameWalls;
   const lunging = striking(sim, now);
   const speed = (lunging ? STRIKE_SPEED : chase ? CHASE_SPEED : patrolSpeed(sim)) * dt;
@@ -772,8 +842,8 @@ function moveEnemy(sim, dt, now, chase) {
     if (!hold) sim.enemy.target = pickPatrolTarget(sim);
     return;
   }
-  const dest = nodeCenter(path[1], offsets);
-  const remaining = stepEnemy(sim, dest, speed, offsets, walls);
+  const dest = nodeCenter(path[1], visOffsets);
+  const remaining = stepEnemy(sim, dest, speed, visOffsets, walls);
   if (hold && sim.enemy.interest === "lure" && path.length <= 2 && remaining < 22) {
     sim.lure = null;
     setNote(sim, "The warden finds the cracked hour.", now, 1800);
@@ -1092,8 +1162,9 @@ function mentionRing(sim, now) {
 
 function callFromSprint(sim, now, moved) {
   if (!sim.sprinting || moved < 0.4 || sim.player.place !== "ring" || sim.player.ring !== 3) return;
-  const player = worldPose(sim.player, sim.offsets);
-  const foe = enemyWorld(sim, sim.offsets);
+  const vis = sim.displayOffsets || sim.offsets;
+  const player = worldPose(sim.player, vis);
+  const foe = enemyWorld(sim, vis);
   if (Math.hypot(player.x - foe.x, player.y - foe.y) > RING3_CALL) return;
   sim.noise = { ring: sim.player.ring, r: sim.player.r, angle: sim.player.angle, until: now + 2400 };
   if (now < sim.noiseNoted) return;
@@ -1111,7 +1182,8 @@ function throwLure(sim, now) {
     setNote(sim, "Throw it from the maze.", now, 1600);
     return;
   }
-  const pose = worldPose(sim.player, sim.offsets);
+  const vis = sim.displayOffsets || sim.offsets;
+  const pose = worldPose(sim.player, vis);
   const next = slidePosition(
     pose.x,
     pose.y,
@@ -1120,7 +1192,7 @@ function throwLure(sim, now) {
     4,
     sim.frameWalls,
   );
-  const landed = poseFromCartesian(next.x, next.y, sim.offsets);
+  const landed = poseFromCartesian(next.x, next.y, vis);
   if (landed.place !== "ring") {
     setNote(sim, "The hour falls short of the maze.", now, 1400);
     return;
@@ -1176,7 +1248,7 @@ function placeWedge(sim, now) {
   });
   sim.inventory.wedges -= 1;
   sim.dirty = true;
-  sim.frameWalls = collectWalls(sim.world, sim.offsets, sim.open, sim.wedges, sim.step);
+  sim.frameWalls = collectWalls(sim.world, sim.displayOffsets || sim.offsets, sim.open, sim.wedges, sim.step);
   setNote(sim, "The wedge holds the door through the next turn.", now, 2400);
 }
 
@@ -1204,30 +1276,49 @@ function resolveStrike(sim, now, gap, seesFoe) {
 
 export function update(sim, input, dt, now) {
   sim.cue = "";
+  sim.turnEdge = false;
+  sim.playerMoved = false;
+  sim.foeMoved = false;
   sim.now = now;
   const step = clockStep(now, sim.debugSteps);
   const offsets = offsetsForStep(step);
   sim.step = step;
-  sim.offsets = offsets;
-  if (sim.lastStep == null) sim.lastStep = step;
-  else if (sim.lastStep !== step) {
+  if (sim.lastStep == null) {
+    sim.lastStep = step;
+    sim.offsets = offsets;
+    sim.displayOffsets = { ...offsets };
+    sim.turn = null;
+    sim.turning = 0;
+  } else if (sim.lastStep !== step) {
+    const prevDisplay = { ...(sim.displayOffsets || sim.offsets) };
+    sim.offsets = offsets;
     sim.lastStep = step;
     expireWedges(sim);
     if (!shoveFromDoor(sim, now)) setNote(sim, "The rings turn.", now, 2200);
+    clearSeamOverlap(sim);
+    startTurn(sim, prevDisplay, sim.offsets, now);
+  } else {
+    sim.offsets = offsets;
   }
 
   if (input.debugEdge) {
+    const prevDisplay = { ...(sim.displayOffsets || sim.offsets) };
     sim.debugSteps += 1;
-    const jumped = offsetsForStep(clockStep(now, sim.debugSteps));
+    const jumpedStep = clockStep(now, sim.debugSteps);
+    const jumped = offsetsForStep(jumpedStep);
     sim.offsets = jumped;
-    sim.step = clockStep(now, sim.debugSteps);
+    sim.step = jumpedStep;
     sim.lastStep = sim.step;
     expireWedges(sim);
     if (!shoveFromDoor(sim, now)) setNote(sim, "The rings groan and turn.", now, 1800);
+    clearSeamOverlap(sim);
+    startTurn(sim, prevDisplay, sim.offsets, now);
   }
 
   expireWedges(sim);
-  const walls = collectWalls(sim.world, sim.offsets, sim.open, sim.wedges, sim.step);
+  updateTurn(sim, now);
+  const vis = sim.displayOffsets;
+  const walls = collectWalls(sim.world, vis, sim.open, sim.wedges, sim.step);
   sim.frameWalls = walls;
   if (!sim.won) sim.elapsed += dt * 1000;
   if (sim.won) {
@@ -1241,7 +1332,7 @@ export function update(sim, input, dt, now) {
     return;
   }
 
-  const pose = worldPose(sim.player, sim.offsets);
+  const pose = worldPose(sim.player, vis);
   if (input.aim) {
     const dx = input.aim.x - pose.x;
     const dy = input.aim.y - pose.y;
@@ -1252,7 +1343,7 @@ export function update(sim, input, dt, now) {
     if (now < sim.pathCooldown) setNote(sim, "The guiding line is spent for a moment.", now, 1600);
     else if (sim.player.place === "glade") setNote(sim, "You are already in the glade.", now, 1600);
     else {
-      const path = computePath(sim, sim.offsets);
+      const path = computePath(sim, sim.offsets, vis);
       if (!path) setNote(sim, "No path reaches the gate.", now, 1800);
       else {
         sim.pathUntil = now + PATH_MS;
@@ -1264,8 +1355,8 @@ export function update(sim, input, dt, now) {
   }
 
   const holdingStill = Boolean(input.hide) && sim.player.place === "ring" && !sim.breathless && sim.breath > 0;
-  const before = worldPose(sim.player, sim.offsets);
-  const foeBefore = enemyWorld(sim, sim.offsets);
+  const before = worldPose(sim.player, vis);
+  const foeBefore = enemyWorld(sim, vis);
   const gapBefore = Math.hypot(before.x - foeBefore.x, before.y - foeBefore.y);
   const lineBefore = clearLine(before.x, before.y, foeBefore.x, foeBefore.y, walls);
   const coneBefore = inViewCone(foeBefore, sim.enemy.facing, before) && lineBefore;
@@ -1282,11 +1373,12 @@ export function update(sim, input, dt, now) {
   sim.hiding = holdingStill && sim.hidInTime;
   refreshStamina(sim, input, dt);
   refreshBreath(sim, dt, now);
-  const moved = movePlayer(sim, input, dt, sim.offsets, walls, now);
+  const moved = movePlayer(sim, input, dt, vis, walls, now);
+  sim.playerMoved = moved > 0.12;
   if (moved > 0.4) springHazard(sim, now);
   callFromSprint(sim, now, moved);
   mentionRing(sim, now);
-  collectPickups(sim, sim.offsets, now);
+  collectPickups(sim, vis, now);
 
   sim.nearDoor = nearDoorway(sim.player, sim.offsets, sim.open, sim.wedges, sim.step);
   sim.nearPlot = nearestPlot(sim.player);
@@ -1304,7 +1396,7 @@ export function update(sim, input, dt, now) {
       sim.inventory.keys[opens] = false;
       sim.nearDoor = { ...sim.nearDoor, open: true };
       sim.dirty = true;
-      sim.frameWalls = collectWalls(sim.world, sim.offsets, sim.open, sim.wedges, sim.step);
+      sim.frameWalls = collectWalls(sim.world, vis, sim.open, sim.wedges, sim.step);
       setNote(sim, `The doors into ring ${opens} open.`, now, 3600);
     } else if (atExit(sim) && sim.inventory.hasExitKey) {
       sim.won = true;
@@ -1323,15 +1415,15 @@ export function update(sim, input, dt, now) {
   }
 
   const stunned = now < sim.enemy.stunUntil;
-  sim.spotted = !stunned && wardenSees(sim, sim.offsets, sim.frameWalls);
+  sim.spotted = !stunned && wardenSees(sim, vis, sim.frameWalls);
   sim.spotEdge = sim.spotted && !sim.wasSpotted;
   sim.wasSpotted = sim.spotted;
   const alerted = now < sim.alertUntil;
   const committed = striking(sim, now);
   moveEnemy(sim, dt, now, (sim.spotted || alerted || committed) && !stunned);
   springTraps(sim, now);
-  const playerNow = worldPose(sim.player, sim.offsets);
-  const foe = enemyWorld(sim, sim.offsets);
+  const playerNow = worldPose(sim.player, vis);
+  const foe = enemyWorld(sim, vis);
   const gap = Math.hypot(playerNow.x - foe.x, playerNow.y - foe.y);
   const seesFoe = clearLine(playerNow.x, playerNow.y, foe.x, foe.y, sim.frameWalls);
   const struck = resolveStrike(sim, now, gap, seesFoe);
@@ -1356,10 +1448,10 @@ export function update(sim, input, dt, now) {
   }
   if (sim.spotted) sim.hear = 1;
 
-  discoverExit(sim, sim.offsets, now);
-  markSeen(sim, sim.offsets, sim.frameWalls);
+  discoverExit(sim, vis, now);
+  markSeen(sim, vis, sim.frameWalls);
 
-  if (now < sim.pathUntil) sim.pathPoints = computePath(sim, sim.offsets);
+  if (now < sim.pathUntil) sim.pathPoints = computePath(sim, sim.offsets, vis);
   else sim.pathPoints = null;
 
   sim.hint = "";
@@ -1385,5 +1477,5 @@ export function pathReadyIn(sim, now) {
 }
 
 export function enemyPosition(sim) {
-  return enemyWorld(sim, sim.offsets);
+  return enemyWorld(sim, sim.displayOffsets || sim.offsets);
 }

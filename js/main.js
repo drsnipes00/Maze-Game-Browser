@@ -403,9 +403,12 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   syncInput();
-  const step = clockStep(now, sim.debugSteps);
-  sim.offsets = offsetsForStep(step);
-  const pose = worldPose(sim.player, sim.offsets);
+  if (!playing) {
+    const step = clockStep(now, sim.debugSteps);
+    sim.offsets = offsetsForStep(step);
+    sim.displayOffsets = { ...sim.offsets };
+  }
+  const pose = worldPose(sim.player, sim.displayOffsets || sim.offsets);
   const rect = canvas.getBoundingClientRect();
   const scale = cameraScale(rect.width, rect.height);
   input.aim = {

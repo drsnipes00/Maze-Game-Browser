@@ -5,6 +5,7 @@ import {
   COSTS,
   PLOTS,
   RELIC_LINES,
+  TURN_DURATION_MS,
   canPay,
   CHEST,
   createSim,
@@ -419,5 +420,39 @@ assert.equal(sectorWall(heldWalls), false);
 if (sectorWall(openWalls)) assert.equal(sectorWall(heldWalls), false);
 update(wedgeSim, { ...stillInput(false), debugEdge: true }, 0.016, 1300);
 assert.equal(wedgeSim.wedges.length, 0);
+
+const turnSim = createSim(createWorld(), null);
+turnSim.enemy.stunUntil = 1e15;
+turnSim.player = { place: "ring", ring: 1, r: 220, angle: 1 };
+update(turnSim, stillInput(false), 0.016, 1000);
+assert.equal(turnSim.turn, null);
+assert.equal(turnSim.displayOffsets[1], 0);
+const beforeTurnAngle = worldPose(turnSim.player, turnSim.displayOffsets).angle;
+
+update(turnSim, { ...stillInput(false), debugEdge: true }, 0.016, 2000);
+assert.equal(turnSim.turnEdge, true);
+assert.ok(turnSim.turn);
+assert.equal(turnSim.offsets[1], 1);
+assert.equal(turnSim.offsets[2], 15);
+assert.equal(turnSim.displayOffsets[1], 0);
+
+update(turnSim, stillInput(false), 0.016, 2000 + TURN_DURATION_MS / 2);
+assert.ok(turnSim.turning > 0.9);
+assert.ok(Math.abs(turnSim.displayOffsets[1] - 0.5) < 1e-6);
+assert.ok(Math.abs(turnSim.displayOffsets[2] - 15.5) < 1e-6);
+const midTurnAngle = worldPose(turnSim.player, turnSim.displayOffsets).angle;
+assert.ok(Math.abs((midTurnAngle - beforeTurnAngle) - SECTOR_ANGLE * 0.5) < 1e-5);
+
+update(turnSim, stillInput(false), 0.016, 2000 + TURN_DURATION_MS + 10);
+assert.equal(turnSim.turn, null);
+assert.equal(turnSim.turning, 0);
+assert.equal(turnSim.displayOffsets[1], 1);
+assert.equal(turnSim.displayOffsets[2], 15);
+
+update(turnSim, { ...stillInput(false), debugEdge: true }, 0.016, 6000);
+update(turnSim, stillInput(false), 0.016, 6000 + TURN_DURATION_MS / 2);
+const interrupted = turnSim.displayOffsets[1];
+update(turnSim, { ...stillInput(false), debugEdge: true }, 0.016, 6000 + TURN_DURATION_MS / 2 + 16);
+assert.ok(Math.abs(turnSim.displayOffsets[1] - interrupted) < 0.05);
 
 console.log("build tests passed");

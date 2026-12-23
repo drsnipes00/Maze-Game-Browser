@@ -78,6 +78,12 @@ export function mod(n, m) {
   return ((n % m) + m) % m;
 }
 
+export function shortestSectorDelta(from, to) {
+  let d = mod(to - from, SECTORS);
+  if (d > SECTORS / 2) d -= SECTORS;
+  return d;
+}
+
 export function normAngle(a) {
   const t = Math.PI * 2;
   let x = a % t;
@@ -532,7 +538,7 @@ export function collectWalls(world, offsets, open, wedges, step) {
       if (cell.lap < LAPS - 1 && cell.walls.outer) {
         walls.push({ type: "arc", r: outer, a0, a1, kind: "wall" });
       }
-      if (ring === 1 && cell.lap === 0 && cell.walls.inner && worldSector !== 0) {
+      if (ring === 1 && cell.lap === 0 && cell.walls.inner && Math.abs(worldSector) > 1e-6 && Math.abs(worldSector - SECTORS) > 1e-6) {
         walls.push({ type: "arc", r: R.glade, a0, a1, kind: "wall" });
       }
       if (ring === RING_COUNT && cell.lap === LAPS - 1 && cell.walls.outer) {
